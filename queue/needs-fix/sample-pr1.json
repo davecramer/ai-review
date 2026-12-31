@@ -1,0 +1,49 @@
+{
+  "repo": "git@github.com:pgjdbc/pgjdbc.git",
+  "pr": 4608,
+  "base_sha": "f1ede1e830fed4601ad9010945707c1c0fc56d61",
+  "round": 1,
+  "verdict": "changes_requested",
+  "findings": [
+    {
+      "id": "F1",
+      "severity": "high",
+      "file": "pgjdbc/src/main/java/org/postgresql/core/SocketReadAhead.java",
+      "line": 228,
+      "issue": "beginWrite() sets stopRequested to false whenever diverted is true, even when the new write does not block. After a single stalled write with the default socketTimeout of 0, the PostgreSQL-JDBC-ReadAhead thread finishes reading the response and blocks again in in.read(). Because readStored() drains chunks without waiting for the reader thread, diverted stays true. Every later non-blocking query then calls beginWrite(), clears stopRequested, and keeps the reader thread looping back into in.read(). The helper thread therefore stays alive for the rest of the connection lifetime while idle and across all later queries, and every read and write stays on the locked diverted path.",
+      "suggested_fix": "Remove the stopRequested = false reset from beginWrite(). Keep stopRequested = false only in onBlockedWrite(), which runs when a write actually stalls. On the next non-blocking query, the reader thread will exit after storing the reply and readStored() will clear diverted back to false. Add a test in SocketReadAheadTest that runs a fast request and reply after a stalled write with socketTimeout set to 0 and verifies the reader thread exits."
+    },
+    {
+      "id": "F2",
+      "severity": "high",
+      "file": "pgjdbc/src/main/java/org/postgresql/core/SocketReadAhead.java",
+      "line": 165,
+      "issue": "readAhead() lacks a try/finally block that clears readerRunning and signals changed, and store() does not clear chunks before allocating new IOException(e) inside catch (OutOfMemoryError e) at line 210. If new byte[READ_SIZE] at line 165, new IOException(t) at line 177, or new IOException(e) at line 210 throws OutOfMemoryError while chunks still holds buffered bytes, the reader thread exits with readerRunning stuck at true. Neither changed.signalAll() nor onLimitExceeded.run() runs, so the blocked write stays deadlocked and any reader entering awaitReader() with socketTimeout set to 0 waits forever in changed.awaitUninterruptibly().",
+      "suggested_fix": "Wrap readAhead() in a try/finally block that takes lock, sets readerRunning to false, records a failure using a preallocated fallback IOException if allocation fails, calls changed.signalAll(), and runs onLimitExceeded outside lock on abnormal exit. In store(), call chunks.clear() and reset storedBytes and firstChunkPos to 0 inside catch (OutOfMemoryError e) before constructing new IOException(e)."
+    },
+    {
+      "id": "F3",
+      "severity": "medium",
+      "file": "pgjdbc/src/main/java/org/postgresql/core/PGStream.java",
+      "line": 381,
+      "issue": "When read-ahead exceeds limit, onLimitExceeded calls PGStream.setBroken(), which sets broken to true and closes the socket. If the driver write completes right before connection.close() takes effect, the next call to PGStream.receiveMessageType() at line 621 checks if (broken) first and throws a generic protocol violation IOException instead of the read-ahead limit error stored in SocketReadAhead. In addition, SocketReadAhead.store() keeps chunks populated with up to a quarter of the max heap after limitExceeded is set, even though PGStream refuses all further reads once broken is true.",
+      "suggested_fix": "Clear chunks and reset storedBytes and firstChunkPos to 0 in SocketReadAhead.store() when limitExceeded is set, and update SocketReadAheadTest.writeFailsWhenTheResponseExceedsTheLimit to match. In PGStream.receiveMessageType(), report the read-ahead limit failure when readAhead caused broken to be set."
+    },
+    {
+      "id": "F4",
+      "severity": "medium",
+      "file": "pgjdbc/src/main/java/org/postgresql/core/SocketReadAhead.java",
+      "line": 393,
+      "issue": "Output.flush() calls out.flush() directly without calling beginWrite(), endWrite(), or explain(e). Standard Socket and SSLSocket output streams have empty flush() methods, so they are unaffected. A custom SocketFactory that wraps the socket OutputStream with a buffering or framing stream can block inside out.flush(), and WriteStallMonitor will miss that stall and allow a deadlock.",
+      "suggested_fix": "Guard Output.flush() with the same enabled check, beginWrite(), explain(e), and endWrite() try/finally structure used in Output.write()."
+    },
+    {
+      "id": "F5",
+      "severity": "medium",
+      "file": "pgjdbc/src/main/java/org/postgresql/core/SocketReadAhead.java",
+      "line": 54,
+      "issue": "DEFAULT_LIMIT is fixed per connection at Runtime.getRuntime().maxMemory() / 4 and ignores PGStream.getMaxResultBuffer(). Four pooled connections hitting blocked writes at the same time can buffer the full JVM max heap and trigger OutOfMemoryError. A connection that configures a smaller maxResultBuffer to cap heap usage still allows read-ahead to buffer up to a quarter of the heap.",
+      "suggested_fix": "Cap the per-connection read-ahead limit by maxResultBuffer when configured. Consider lowering the per-connection default or tracking a shared budget across connections so concurrent stalled writes cannot exhaust the heap."
+    }
+  ]
+}
