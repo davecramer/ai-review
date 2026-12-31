@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "required": ["repo", "pr", "branch", "base_sha", "round", "verdict", "findings"],
+  "required": ["repo", "pr", "base_sha", "round", "verdict", "findings"],
   "properties": {
     "repo": { "type": "string" },
     "pr": { "type": "integer" },
